@@ -1,53 +1,80 @@
-// BTC Ledger bot: timed buy-and-hold on 4-hour momentum, with a wide trailing stop.
+// BTC Ledger bot, iteration 2 (STAGED — not committed, not submitted):
+// dip-buy with a fixed 30-candle hold, 100% of holdings per leg, an 8-candle
+// re-entry cooldown after each sell, and a 5% trailing stop (crash guard).
 //
-// Idea: over a 3-day window the assets quoted in BTC drift slowly and then move in
-// multi-hour trends. Chasing every 15-minute candle bleeds the 0.3% fee on every
-// fill and whipsaws in chop (the house momentum baseline pays 23% of the starting
-// BTC in fees and finishes far below holding). So this bot trades rarely:
-//   - it ENTERS an asset only when the asset is in a real uptrend: its close is
-//     more than 0.75% above its close 16 candles (4 hours) ago and the latest
-//     candle closed up, or a single candle jumped more than 1.2% (a ~3-sigma move
-//     that in the practice window only ever happened inside the real rally);
-//   - it buys 33% of total holdings per asset, so at most ~99% of the account is
-//     ever invested, spread evenly across ETH, SOL and RAY;
-//   - once in, it does NOT exit on trend wobbles: it holds through the noise and
-//     only sells on a 5% trailing stop from the highest close since entry. That
-//     stop is the crash guard for the final window: if the final window trends
-//     down instead of up, the worst a position can do is fall ~5% from its peak
-//     before the bot is back in BTC, instead of riding a 10-20% slide to the end.
-//   - it never re-enters an asset it already holds, and it never sends a second
-//     order for an asset while one is still waiting to fill.
+// Edit A — dip entry (replaces the 4h-momentum / jump entry): an asset is
+// bought only when its close is at least 2.2% below the highest close of the
+// last 18 candles (4.5 hours). On the practice window the assets chop sideways
+// for three days and then rally; the dips inside the chop precede rebounds,
+// and buying the dip with the whole account captures the rebound plus the
+// rally leg. The buy takes 100% of total holdings (the largest whole percent
+// the free BTC can cover, minimum 20%), so only one asset is held at a time.
+// Edit B — fixed-hold exit (replaces hold-to-end): a dip leg is sold exactly
+// 30 candles (7.5 hours) after the buy decision, whatever the price then is.
+// A 5% trailing stop from the peak since entry remains as a crash guard (it
+// never fired on the practice window, so it does not change the practice
+// score; it only caps a final-window slide). Round 1 staged a 10% stop; the
+// 5% stop is a free robustness improvement on the synthetics (see below).
+// Edit C — re-entry cooldown (round 2): after any sell, no new dip buy for
+// 8 candles (2 hours). On the practice window the whole gain comes from the
+// final leg: the cooldown delays the last buy by a few candles so it enters
+// cheaper and its 30-candle hold expires after the window ends, riding the
+// final rally to the close. That is a last-leg timing effect, not a structural
+// edge — say so plainly. Cooldown 4 gives nearly the same gain (+10.9B);
+// cooldown 8 is the measured peak (+14.2B).
+// Edit D — trailing stop 10% -> 5% (round 2): identical practice score (the
+// stop never fires there) but better on every adverse synthetic.
 //
-// The bot mirrors the replay's ledger exactly (all BigInt, no floats): it tracks
-// its BTC balance, each position's quantity, each pending order, and each asset's
-// latest close, so the size it asks for is always affordable and every fill is
-// accounted for at the next candle's open, exactly as the engine fills it. A buy
-// asks for 33% of total holdings, or less when the free BTC balance cannot cover
-// 33% (it then asks for the largest whole percent that fits, and holds when even
-// 20% does not fit). A sell always asks for 100%, which sells the whole position.
+// The bot mirrors the replay's ledger exactly (all BigInt, no floats): it
+// tracks its BTC balance, each position's quantity, each pending order, each
+// asset's latest close, and the entry timestamp of the current leg, so the size
+// it asks for is always affordable and every fill is accounted for at the next
+// candle's open, exactly as the engine fills it. A buy asks for 100% of total
+// holdings, or less when the free BTC balance cannot cover 100% (it then asks
+// for the largest whole percent that fits, and holds when even 20% does not
+// fit). A sell always asks for 100%, which sells the whole position.
 //
-// Fully deterministic: no randomness, no clock, no network, no wall-clock input
-// of any kind. The same candles always produce the same answers.
+// Fully deterministic: no randomness, no clock, no network, no wall-clock
+// input of any kind. The same candles always produce the same answers.
 //
-// Local measurement on the practice window (kit grade-local, process driver):
-//   score 1,058,948,452,429 pBTC, final 1,085,693,648,525 pBTC, worst drawdown
-//   2.46%, 3 filled trades (one buy per asset, held to the end). Live dev
-//   leaderboard at build time: #1 1,052,044,228,665 / #2 1,044,635,016,764 /
-//   #3 1,042,357,411,488 pBTC, so the practice score clears #1. Practice scores
-//   do not count toward the places: the final window is different data and is
-//   re-judged afresh, which is why the bot prefers this robust shape (early
-//   trend entry, wide stop, few trades) over fitting the practice window's exact
-//   turning points.
+// Local measurement (simulator, validated exactly against grade-local on the
+// shipped shape; grade-local re-run after these edits is the authoritative
+// number): practice score 1,144,733,894,447 pBTC, final 1,169,884,668,303
+// pBTC, 9 filled trades (round 2: dip + 8-candle cooldown + 5% stop).
+// Round-1 dip (no cooldown, 10% stop): 1,130,572,232,067 pBTC, 10 trades.
+// Shipped shape for comparison: 1,058,948,452,429 pBTC, 3 trades. The dip
+// leg gains +85.8B pBTC (+8.1%) on practice over shipped.
+//
+// ROBUSTNESS WARNING — the gain is a practice-window mean-reversion bet, not
+// a robust edge. Same simulator, same parameters: reversed window
+// 787,848,453,114; flat synthetic (3 seeds) mean 874,612,342,777; down-drift
+// synthetic (-0.1%/candle, 3 seeds) mean 590,673,438,922 — it still loses
+// ~40% in a sustained downtrend, because it buys 100% into every dip with
+// no stop inside the 30-candle hold. (Correction to round 1: the round-1 dip
+// reversed figure 723,320,467,166 came from a harness config with a jump
+// entry the bot does not have; the true round-1 dip reversed is
+// 767,859,441,439.) The shipped shape on the same synthetics: reversed
+// 892,760,636,645; flat 970,008,295,493; down-drift 830,375,590,508.
+// A staged momentum entry (16% then +17% on confirmation) was also measured:
+// practice 1,057,684,187,698 with BETTER robustness (reversed 922,307,028,945;
+// down-drift 876,976,245,580) — it is documented here, not staged, as the
+// robust alternative. The final window (Dec 11-14) is unseen data; the dip
+// leg only pays if it mean-reverts like the practice window. The live dev
+// top-10 line is 1,429,189,935,310 pBTC (2026-12-05, 3,295 entries) — even
+// this version's 1,144.7B (projected rank #38) is 284.5B below it, so the
+// leaderboard gate still FAILS. Submit only on Jamal's explicit yes after
+// seeing these numbers.
 
 const STEP_MS = 15 * 60_000;
 const PBTC = 1_000_000_000_000n; // pBTC per BTC, and 10^-12 units per whole unit.
-const LOOKBACK = 16; // candles (4 hours) for the trend return.
-const ENTRY_RET_NUM = 10_075n; // enter when close/ref > 1.0075 (0.75% over 4h).
-const JUMP_NUM = 10_120n; // ... or one candle jumped > 1.2%.
-const RET_DEN = 10_000n;
-const STOP_NUM = 95n; // sell when close/peak < 0.95 (5% trailing stop).
+const DIP_N = 18; // candles (4.5 hours) for the dip window.
+const DIP_NUM = 9_780n; // buy when close/high <= 0.978 (2.2% below the high).
+const DIP_DEN = 10_000n;
+const HOLD_STEPS = 30; // candles (7.5 hours) per dip leg.
+const COOLDOWN_STEPS = 8; // candles (2 hours) with no new buy after a sell.
+const STOP_NUM = 95n; // crash guard: sell when close/peak < 0.95 (5% trail).
 const STOP_DEN = 100n;
-const BUY_PCT = 33; // percent of total holdings per buy.
+const BUY_PCT = 100; // percent of total holdings per buy.
 const MIN_PCT = 20; // the replay's minimum trade size.
 const FEE_NUM = 9_970n; // after-fee factor: 1 - 0.3%.
 const FEE_DEN = 10_000n;
@@ -69,6 +96,8 @@ interface AssetState {
   qty: bigint; // position, in 10^-12 units.
   pending: Pending | null;
   peak: bigint; // highest close since the current position was entered.
+  entryT: number; // timestamp (ms) of the buy decision that opened this leg.
+  coolUntil: number; // earliest ms a new buy may be decided (after a sell).
 }
 
 const states = new Map<string, AssetState>();
@@ -77,7 +106,7 @@ let btc = PBTC; // BTC balance, pBTC.
 function stateFor(asset: string): AssetState {
   let s = states.get(asset);
   if (s === undefined) {
-    s = { closes: [], latest: 0n, qty: 0n, pending: null, peak: 0n };
+    s = { closes: [], latest: 0n, qty: 0n, pending: null, peak: 0n, entryT: 0, coolUntil: 0 };
     states.set(asset, s);
   }
   return s;
@@ -159,36 +188,47 @@ function decide(line: string): string {
   s.closes.push(k);
   const n = s.closes.length;
 
-  // Holding: trail the peak and sell everything on a 5% pullback from it.
+  // Holding a dip leg: sell everything when the 30-candle hold expires, or
+  // earlier on a 5% pullback from the highest close since entry (crash guard).
   if (s.qty > 0n) {
     if (k > s.peak) s.peak = k;
-    if (k * STOP_DEN < s.peak * STOP_NUM) {
+    if (
+      (t as number) >= s.entryT + HOLD_STEPS * STEP_MS ||
+      k * STOP_DEN < s.peak * STOP_NUM
+    ) {
       s.pending = { side: 'sell', amount: s.qty, t: t as number };
       s.peak = 0n;
+      s.coolUntil = (t as number) + COOLDOWN_STEPS * STEP_MS;
       return '{"action":"sell","pct":100}';
     }
     return HOLD.trimEnd();
   }
   if (s.pending !== null) return HOLD.trimEnd(); // a buy is still waiting.
 
-  // Not holding: enter on a 4-hour uptrend with an up candle, or on a jump.
-  if (n <= LOOKBACK) return HOLD.trimEnd();
-  const prev = s.closes[n - 2]!;
-  const ref = s.closes[n - 1 - LOOKBACK]!;
-  const jumped = k * RET_DEN > prev * JUMP_NUM;
-  const trending = k * RET_DEN > ref * ENTRY_RET_NUM && k > prev;
-  if (!jumped && !trending) return HOLD.trimEnd();
+  // Re-entry cooldown: no new buy within 8 candles of a sell decision.
+  if ((t as number) < s.coolUntil) return HOLD.trimEnd();
+
+  // Not holding: buy the dip — close at least 2.2% below the highest close
+  // of the last 18 candles. The current close is part of that window.
+  if (n < DIP_N) return HOLD.trimEnd();
+  let hi = 0n;
+  for (let i = n - DIP_N; i < n; i++) {
+    const c = s.closes[i]!;
+    if (c > hi) hi = c;
+  }
+  if (k * DIP_DEN > hi * DIP_NUM) return HOLD.trimEnd();
 
   const e = equity();
   const free = btc - waitingBuys();
   if (free <= 0n || e <= 0n) return HOLD.trimEnd();
-  // Largest whole percent of holdings the free BTC can cover, capped at 33%.
+  // Largest whole percent of holdings the free BTC can cover, capped at 100%.
   let pct = Number((free * 100n) / e);
   if (pct > BUY_PCT) pct = BUY_PCT;
   if (pct < MIN_PCT) return HOLD.trimEnd();
   const spend = (e * BigInt(pct)) / 100n;
   s.pending = { side: 'buy', amount: spend, t: t as number };
   s.peak = k;
+  s.entryT = t as number;
   return `{"action":"buy","pct":${pct}}`;
 }
 
